@@ -1,0 +1,208 @@
+# Builds iSH+ end to end on GitHub's runners, so it can be developed without
+# a Mac, and uploads the ad-hoc signed .ipa (tools/package-ipa.sh) as a
+# workflow artifact for sideloaders to re-sign.
+#
+#   guest  (Linux arm64)  the 4 KB and 16 KB kernels and the support disk.
+#                         The 16 KB kernel's Docker step runs natively here;
+#                         macOS runners can't run Docker.
+#   qemu   (macOS)        QEMU, its libraries and the GPU stack
+#                         (tools/build-qemu-ios.sh), the slow part: cached
+#                         until the script, its patches, deps/qemu or Xcode
+#                         change.
+#   app    (macOS)        StikJIT, the app (xcodebuild) and the .ipa.
+#
+# The guest and qemu jobs run in parallel. Run the workflow by hand with
+# "Rebuild everything" to skip both caches (the 16 KB kernel takes Debian's
+# current linux-image-arm64-16k, so a rebuild can pick up a newer kernel).
+name: Build IPA
+
+on:
+  push:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'design/**'
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'design/**'
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: Rebuild everything (skip the QEMU and guest caches)
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guest:
+    name: Guest kernels and support disk
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache key
+        id: key
+        run: echo "key=guest-${{ hashFiles('tools/make-guest-kernel.sh', 'tools/make-guest-kernel-16k.sh', 'tools/make-guest-support.sh', 'tools/build-guest-agent.sh', 'tools/guest/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the guest
+        id: cache
+        if: ${{ !inputs.rebuild }}
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: build-guest/out
+
+      - name: Install tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+              squashfs-tools patchelf cpio zstd clang-18 lld-18 llvm-18
+
+      - name: Build the 4 KB kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/make-guest-kernel.sh
+
+      - name: Build the 16 KB kernel
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/make-guest-kernel-16k.sh
+
+      - name: Build the support disk
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          LLVM_BIN: /usr/lib/llvm-18/bin
+        run: tools/make-guest-support.sh
+
+      - name: Collect the guest
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p build-guest/out
+          cp -R build-guest/kernel build-guest/kernel16k build-guest/support.img build-guest/out/
+
+      - name: Save the guest
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: build-guest/out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest
+          path: build-guest/out
+          if-no-files-found: error
+          retention-days: 1
+
+  qemu:
+    name: QEMU and the GPU stack
+    runs-on: xcode-27
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache key
+        id: key
+        run: |
+          xcode="$(xcodebuild -version | tr '\n' ' ' | tr -s ' ' '-')"
+          qemu="$(git rev-parse HEAD:deps/qemu)"
+          echo "key=qemu-$xcode-$qemu-${{ hashFiles('tools/build-qemu-ios.sh', 'tools/qemu-ios-patches/**') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore QEMU
+        id: cache
+        if: ${{ !inputs.rebuild }}
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: qemu-libs.tar
+
+      - name: Check out deps/qemu
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: git submodule update --init --depth 1 deps/qemu
+
+      - name: Install tools
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: brew install meson ninja pkgconf glib
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tools/build-qemu-ios.sh
+
+      # Only what the app embeds (see the Embed QEMU and Embed GPU Libraries
+      # phases); tar keeps MoltenVK.framework's symlinks and permissions.
+      - name: Collect the libraries
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd build-qemu/sysroot-ios-arm64/lib
+          tar -cf "$GITHUB_WORKSPACE/qemu-libs.tar" \
+              libqemu-aarch64-softmmu.dylib libqemu-aarch64-softmmu-tci.dylib \
+              libEGL.dylib libGLESv2.dylib MoltenVK.framework
+
+      - name: Save QEMU
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.key.outputs.key }}
+          path: qemu-libs.tar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qemu
+          path: qemu-libs.tar
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  app:
+    name: App and .ipa
+    needs: [guest, qemu]
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check out deps/SwiftTerm
+        run: git submodule update --init --depth 1 deps/SwiftTerm
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: guest
+          path: build-guest
+
+      - uses: actions/download-artifact@v5
+        with:
+          name: qemu
+
+      - name: Unpack QEMU
+        run: |
+          mkdir -p build-qemu/sysroot-ios-arm64/lib
+          tar -xf qemu-libs.tar -C build-qemu/sysroot-ios-arm64/lib
+          ls -la build-qemu/sysroot-ios-arm64/lib build-guest/*
+
+      - name: Install tools
+        run: rustup target add aarch64-apple-ios
+
+      - name: Fetch StikJIT
+        run: tools/fetch-stikjit.sh
+
+      - name: Build the .ipa
+        run: |
+          xcodebuild -version
+          name="iSH+-$(git rev-parse --short HEAD).ipa"
+          tools/package-ipa.sh "$PWD/build/$name"
+          echo "IPA=$name" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.IPA }}
+          path: build/${{ env.IPA }}
+          if-no-files-found: error
+          compression-level: 0

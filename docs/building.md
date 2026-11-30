@@ -21,3 +21,12 @@ tools/make-guest-support.sh  # the guest support disk (FEX, iSH+'s init and tool
 Then set `ROOT_BUNDLE_IDENTIFIER` and `DEVELOPMENT_TEAM` in `app/iSH.xcconfig`
 to your own, open `iSH.xcodeproj` and run the iSH scheme on a device, or run
 `tools/package-ipa.sh` for a `.ipa` that sideloaders sign.
+
+## Without a Mac
+
+GitHub Actions builds the `.ipa` on every push (`.github/workflows/build-ipa.yml`):
+it's in the run's artifacts. The kernels and support disk are built on Linux,
+QEMU and the app on macOS with Xcode 27. QEMU and the guest are cached until
+their scripts change; run the workflow by hand with "Rebuild everything" to
+rebuild them anyway (for example, to pick up a newer Debian kernel). In a
+fork, enable Actions first.

@@ -1,13 +1,15 @@
 #!/bin/bash
 # Builds iSH+'s guest programs (tools/guest/agent): ishplus-agent (port
 # forwarding) and ishplus-fido (security keys), static aarch64 Linux
-# binaries, with Homebrew's LLVM and a sysroot of Alpine's musl and kernel
-# headers. Output: build-guest/agent/
+# binaries, with Homebrew's LLVM (or LLVM_BIN, e.g. /usr/lib/llvm-18/bin on
+# Linux) and a sysroot of Alpine's musl and kernel headers.
+# Output: build-guest/agent/
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORK="$ROOT/build-guest/agent"
 ALPINE="https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64"
-CLANG="$(brew --prefix llvm)/bin/clang"
+LLVM_BIN="${LLVM_BIN:-$(brew --prefix llvm)/bin}"
+CLANG="$LLVM_BIN/clang"
 SYSROOT="$WORK/sysroot"
 mkdir -p "$WORK/apks" "$SYSROOT"
 if [ ! -e "$SYSROOT/usr/lib/libc.a" ]; then
@@ -25,6 +27,6 @@ for program in agent fido; do
         -nostdlib "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" \
         "$ROOT/tools/guest/agent/$program.c" -o "$WORK/ishplus-$program" \
         -L"$SYSROOT/usr/lib" -lc ${BUILTINS:+"$BUILTINS"} "$SYSROOT/usr/lib/crtn.o"
-    "$(brew --prefix llvm)/bin/llvm-strip" "$WORK/ishplus-$program"
+    "$LLVM_BIN/llvm-strip" "$WORK/ishplus-$program"
 done
 ls -la "$WORK"/ishplus-*

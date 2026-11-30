@@ -23,13 +23,13 @@ WORK="$ROOT/build-guest/support"
 OUT="$ROOT/build-guest/support.img"
 ALPINE_VERSION=3.24.4
 
-FEX_VERSION="2611-1~n"
+FEX_VERSION="2611.1-1~n"
 FEX_PPA=https://ppa.launchpadcontent.net/fex-emu/fex/ubuntu
 FEX_DEB="pool/main/f/fex-emu-armv8.4/fex-emu-armv8.4_${FEX_VERSION}_arm64.deb"
-FEX_SHA256=37da9f385a8908e0d0f2691e718d41fe40fae8fd842d772151bc97402414b0a4
+FEX_SHA256=50c2b619d29217b720cbcd8b29a73ae2a834e30e7b45de971ae295d183c536bd
 UBUNTU=http://ports.ubuntu.com/ubuntu-ports
 UBUNTU_DEBS=(
-    "pool/main/g/glibc/libc6_2.39-0ubuntu8.9_arm64.deb"
+    "pool/main/g/glibc/libc6_2.39-0ubuntu8.12_arm64.deb"
     "pool/main/g/gcc-14/libstdc++6_14.2.0-4ubuntu2~24.04.1_arm64.deb"
     "pool/main/g/gcc-14/libgcc-s1_14.2.0-4ubuntu2~24.04.1_arm64.deb"
 )
@@ -153,7 +153,9 @@ cp "$(fetch "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubunt
 rm -rf "$WORK/musl" && mkdir -p "$WORK/musl"
 (cd "$WORK/musl" && ar x "$(fetch http://archive.ubuntu.com/ubuntu/pool/universe/m/musl/musl_1.2.4-2_amd64.deb \
     9f0883c20b4b746e05e947bafd99cb933f5494ffaaa6fcd360cbe1fbcf264883)" && mkdir root && tar -xf data.tar.* -C root)
-tar -cf "$stage/musl.tar" -C "$WORK/musl/root" --uid 0 --gid 0 .
+# Owned by root: GNU tar (Linux) and bsdtar (macOS) spell it differently
+if tar --version | grep -q GNU; then root_owner=(--owner=0 --group=0); else root_owner=(--uid 0 --gid 0); fi
+tar -cf "$stage/musl.tar" -C "$WORK/musl/root" "${root_owner[@]}" .
 
 cat > "$stage/commands/x86" <<'EOF'
 #!/bin/sh
