@@ -55,11 +55,12 @@ jobs:
 
       - name: Download prebuilt Guest (and Frameworks) from latest official release
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REBUILD_QEMU: ${{ inputs.rebuild_qemu }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/official-ipa build-guest/kernel16k build-guest/kernel build-qemu/sysroot-ios-arm64/lib
-          IPA_URL="$(curl -fsSL https://api.github.com/repos/johnnydevelops/ish-plus/releases/latest | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(a["browser_download_url"] for a in d["assets"] if a["name"].endswith(".ipa")))')"
+          IPA_URL="$(gh api repos/johnnydevelops/ish-plus/releases/latest --jq '.assets[] | select(.name | endswith(".ipa")) | .browser_download_url' | head -n 1)"
           echo "Downloading $IPA_URL"
           curl -fL --retry 3 -o /tmp/official-ipa/iSH+.ipa "$IPA_URL"
           unzip -q /tmp/official-ipa/iSH+.ipa -d /tmp/official-ipa/extracted
