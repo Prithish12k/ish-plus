@@ -53,14 +53,20 @@ jobs:
         run: |
           tools/fetch-stikjit.sh
 
-      - name: Download prebuilt Guest (and Frameworks) from latest official release
+      - name: Download prebuilt Guest (and Frameworks)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REBUILD_QEMU: ${{ inputs.rebuild_qemu }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/official-ipa build-guest/kernel16k build-guest/kernel build-qemu/sysroot-ios-arm64/lib
-          IPA_URL="$(gh api repos/johnnydevelops/ish-plus/releases/latest --jq '.assets[] | select(.name | endswith(".ipa")) | .browser_download_url' | head -n 1)"
+          IPA_URL=""
+          if [ "$REBUILD_QEMU" != "true" ]; then
+            IPA_URL="$(gh api "repos/${{ github.repository }}/releases/latest" --jq '.assets[] | select(.name | endswith(".ipa")) | .browser_download_url' 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "$IPA_URL" ]; then
+            IPA_URL="$(gh api repos/johnnydevelops/ish-plus/releases/latest --jq '.assets[] | select(.name | endswith(".ipa")) | .browser_download_url' | head -n 1)"
+          fi
           echo "Downloading $IPA_URL"
           curl -fL --retry 3 -o /tmp/official-ipa/iSH+.ipa "$IPA_URL"
           unzip -q /tmp/official-ipa/iSH+.ipa -d /tmp/official-ipa/extracted
@@ -163,13 +169,13 @@ jobs:
           RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
-          TAG="v1.3.0-b${BUILD_NUM}"
-          IPA_ASSET="build/iSH-plus-1.3.0-b${BUILD_NUM}.ipa"
+          TAG="v1.3.${BUILD_NUM}"
+          IPA_ASSET="build/iSH-plus-1.3.${BUILD_NUM}.ipa"
           cp build/iSH+.ipa "$IPA_ASSET"
 
           gh release create "$TAG" "$IPA_ASSET" \
             --repo "${{ github.repository }}" \
-            --title "iSH+ 1.3.0 (build ${BUILD_NUM})" \
+            --title "iSH+ 1.3.${BUILD_NUM}" \
             --notes "$RELEASE_NOTES"
 
           python3 - <<'PY'
@@ -179,8 +185,8 @@ jobs:
           owner = repo.split("/")[0]
           build_num = os.environ["BUILD_NUM"]
           notes = os.environ["RELEASE_NOTES"]
-          tag = f"v1.3.0-b{build_num}"
-          ipa_path = f"build/iSH-plus-1.3.0-b{build_num}.ipa"
+          tag = f"v1.3.{build_num}"
+          ipa_path = f"build/iSH-plus-1.3.{build_num}.ipa"
           ipa_size = os.path.getsize(ipa_path)
           raw = f"https://raw.githubusercontent.com/{repo}/main"
 
@@ -197,7 +203,7 @@ jobs:
               "buildVersion": str(build_num),
               "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "localizedDescription": notes,
-              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/iSH-plus-1.3.0-b{build_num}.ipa",
+              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/iSH-plus-1.3.{build_num}.ipa",
               "size": ipa_size,
               "minOSVersion": "18.0",
           })
