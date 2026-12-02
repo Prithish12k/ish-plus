@@ -134,9 +134,14 @@ jobs:
           pbx_new = re.sub(r"CURRENT_PROJECT_VERSION = \d+;", f"CURRENT_PROJECT_VERSION = {next_num};", pbx)
           open(pbx_path, "w", encoding="utf-8").write(pbx_new)
 
+          proj_cfg_path = "app/Project.xcconfig"
+          proj_cfg = open(proj_cfg_path, encoding="utf-8").read()
+          proj_cfg_new = re.sub(r"MARKETING_VERSION = .*", f"MARKETING_VERSION = 1.3.{next_num}", proj_cfg)
+          open(proj_cfg_path, "w", encoding="utf-8").write(proj_cfg_new)
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"build_num={next_num}\n")
-          print(f"Bumped CURRENT_PROJECT_VERSION to {next_num}")
+          print(f"Bumped MARKETING_VERSION=1.3.{next_num}, CURRENT_PROJECT_VERSION={next_num}")
           PY
 
       - name: Build and package IPA
@@ -188,7 +193,7 @@ jobs:
           app = src["apps"][0]
           app["iconURL"] = f"{raw}/design/app-icon.png"
           app["versions"].insert(0, {
-              "version": "1.3.0",
+              "version": f"1.3.{build_num}",
               "buildVersion": str(build_num),
               "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "localizedDescription": notes,
@@ -201,7 +206,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add source.json iSH.xcodeproj/project.pbxproj
+          git add source.json iSH.xcodeproj/project.pbxproj app/Project.xcconfig
           git commit -m "Publish SideStore build ${BUILD_NUM}"
           git pull --rebase origin main
           git push origin main
