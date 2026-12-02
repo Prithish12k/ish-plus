@@ -223,6 +223,7 @@ udev_db() {
                         *[Kk]eyboard*) echo "E:ID_INPUT_KEY=1"; echo "E:ID_INPUT_KEYBOARD=1" ;;
                         *[Kk]eys*) echo "E:ID_INPUT_KEY=1" ;;
                         *[Mm]ulti[Tt]ouch*|*[Tt]ouchscreen*) echo "E:ID_INPUT_TOUCHSCREEN=1" ;;
+                        *[Ss]tylus*) echo "E:ID_INPUT_TABLET=1" ;;
                         *) echo "E:ID_INPUT_MOUSE=1" ;;
                     esac ;;
                 *) echo "G:master-of-seat"; echo "Q:master-of-seat" ;;

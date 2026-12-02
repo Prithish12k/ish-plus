@@ -28,6 +28,7 @@ final class DesktopDisplay {
     private typealias SetRelative = @convention(c) (Int32) -> Void
     private typealias Touch = @convention(c) (Int32, Int32, Int32, Int32) -> Void
     private typealias TouchSync = @convention(c) () -> Void
+    private typealias Stylus = @convention(c) (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Void
     private typealias GPUFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Int32) -> Void
     private typealias SetGPUFrames = @convention(c) (UnsafeMutableRawPointer?, GPUFrameCallback?) -> Void
 
@@ -47,6 +48,7 @@ final class DesktopDisplay {
     private var setRelativeFunction: SetRelative?
     private var touchFunction: Touch?
     private var touchSyncFunction: TouchSync?
+    private var stylusFunction: Stylus?
     private var setGPUFramesFunction: SetGPUFrames?
 
     /// QEMU's library is loaded (the VM ran) and has the bridge.
@@ -68,6 +70,7 @@ final class DesktopDisplay {
         setRelativeFunction = symbol("ishplus_input_set_relative", SetRelative.self)
         touchFunction = symbol("ishplus_input_touch", Touch.self)
         touchSyncFunction = symbol("ishplus_input_touch_sync", TouchSync.self)
+        stylusFunction = symbol("ishplus_input_stylus", Stylus.self)
         setGPUFramesFunction = symbol("ishplus_display_set_gpu_frames", SetGPUFrames.self)
     }
 
@@ -395,5 +398,20 @@ final class DesktopDisplay {
 
     func touchSync() {
         inputQueue.async { [touchSyncFunction] in touchSyncFunction?() }
+    }
+
+    /// Whether QEMU exposes Apple Pencil / stylus input (`virtio-stylus-pci`).
+    var hasStylus: Bool { stylusFunction != nil }
+
+    func stylus(inProximity: Bool, touching: Bool, point: CGPoint,
+                pressure: Int, distance: Int, tiltX: Int, tiltY: Int,
+                rotation: Int, btn1: Bool, btn2: Bool) {
+        let x = Int32(point.x.rounded()), y = Int32(point.y.rounded())
+        inputQueue.async { [stylusFunction] in
+            stylusFunction?(inProximity ? 1 : 0, touching ? 1 : 0, x, y,
+                            Int32(pressure), Int32(distance),
+                            Int32(tiltX), Int32(tiltY), Int32(rotation),
+                            btn1 ? 1 : 0, btn2 ? 1 : 0)
+        }
     }
 }

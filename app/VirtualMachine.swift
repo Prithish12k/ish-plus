@@ -701,6 +701,7 @@ public final class VirtualMachine: NSObject {
             "-device", "virtio-mouse-pci",
             "-device", "virtio-keyboard-pci",
             "-device", "virtio-multitouch-pci",
+            "-device", "virtio-stylus-pci",
             "-display", gpuAccelerated ? "egl-headless" : "none",
             "-monitor", "unix:\(socketDirectory.appendingPathComponent("mon").path),server=on,wait=off",
             // Early boot messages (before the virtio console exists) go to the

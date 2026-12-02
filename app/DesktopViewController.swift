@@ -153,7 +153,7 @@ public final class DesktopSession: NSObject {
 
 // MARK: - The view
 
-final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate, UIKeyInput, UIPointerInteractionDelegate {
+final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate, UIKeyInput, UIPointerInteractionDelegate, UIPencilInteractionDelegate {
     var menuProvider: (() -> [UIMenuElement])?
 
     private let display = DesktopDisplay.shared
@@ -221,6 +221,9 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         setUpGestures()
         view.isMultipleTouchEnabled = true
         view.addInteraction(UIPointerInteraction(delegate: self))
+        let pencilInteraction = UIPencilInteraction()
+        pencilInteraction.delegate = self
+        view.addInteraction(pencilInteraction)
 
         hideKeyboard()
     }
@@ -279,6 +282,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         cancelAllTouches()
+        endPencilSession()
         stopAutoCapture()
         setCaptured(false)
         // Unless laptop mode's screen took the frames over meanwhile
@@ -587,7 +591,13 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         wheel.allowedTouchTypes = []
         view.addGestureRecognizer(wheel)
         // A mouse or trackpad pointer moves the guest's pointer directly
-        view.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        let pointerHover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+        pointerHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        view.addGestureRecognizer(pointerHover)
+        // Apple Pencil hover (proximity, distance, tilt, barrel roll)
+        let pencilHover = UIHoverGestureRecognizer(target: self, action: #selector(pencilHovered(_:)))
+        pencilHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        view.addGestureRecognizer(pencilHover)
         updateTouchMode()
     }
 
@@ -819,6 +829,14 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
             }
             if sent { display.touchSync() }
         }
+        if display.hasStylus {
+            for touch in touches where touch.type == .pencil {
+                if touch.view is UIControl || touch.view?.isDescendant(of: toolbar) == true || touch.view === showToolbarButton { continue }
+                pencilTouching = true
+                pencilInProximity = true
+                sendPencilTouch(touch, touching: true)
+            }
+        }
         super.touchesBegan(touches, with: event)
     }
 
@@ -836,18 +854,28 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
             }
             if sent { display.touchSync() }
         }
+        if display.hasStylus {
+            for touch in touches where touch.type == .pencil {
+                let samples = event?.coalescedTouches(for: touch) ?? [touch]
+                for sample in samples {
+                    sendPencilTouch(sample, touching: true)
+                }
+            }
+        }
         super.touchesMoved(touches, with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         releasePointerButtons(touches)
         finishDirectTouches(touches, phase: .end)
+        finishPencilTouches(touches)
         super.touchesEnded(touches, with: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         releasePointerButtons(touches)
         finishDirectTouches(touches, phase: .cancel)
+        finishPencilTouches(touches)
         super.touchesCancelled(touches, with: event)
     }
 
@@ -860,6 +888,167 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
             }
         }
         if sent { display.touchSync() }
+    }
+
+    // MARK: Apple Pencil Pro
+
+    private var pencilTouching = false
+    private var pencilInProximity = false
+    private var pencilSqueezing = false
+    private var lastPencilPoint = CGPoint.zero
+    private var lastPencilTilt = (x: 0, y: 0)
+    private var lastPencilRotation = 0
+
+    private func tiltDegrees(altitude: CGFloat, azimuth: CGFloat) -> (Int, Int) {
+        let cosAlt = cos(altitude)
+        let nx = cosAlt * cos(azimuth)
+        let ny = cosAlt * sin(azimuth)
+        let nz = sin(altitude)
+        let tx = max(-90, min(90, Int((atan2(nx, nz) * 180 / .pi).rounded())))
+        let ty = max(-90, min(90, Int((atan2(ny, nz) * 180 / .pi).rounded())))
+        return (tx, ty)
+    }
+
+    private func normalizedRollTenths(_ radians: CGFloat) -> Int {
+        let twoPi = CGFloat.pi * 2
+        var r = radians.truncatingRemainder(dividingBy: twoPi)
+        if r < 0 { r += twoPi }
+        return max(0, min(3600, Int((r / twoPi * 3600).rounded())))
+    }
+
+    private func sendPencilTouch(_ touch: UITouch, touching: Bool) {
+        let pt = guestPoint(touch.preciseLocation(in: view))
+        let maxForce = max(touch.maximumPossibleForce, 0.001)
+        let pressure = touching ? max(1, min(4096, Int((touch.force / maxForce * 4096).rounded()))) : 0
+        let tilt = tiltDegrees(altitude: touch.altitudeAngle, azimuth: touch.azimuthAngle(in: view))
+        let rotation: Int
+        if #available(iOS 17.5, *) {
+            rotation = normalizedRollTenths(touch.rollAngle)
+        } else {
+            rotation = 0
+        }
+        lastPencilPoint = pt
+        lastPencilTilt = tilt
+        lastPencilRotation = rotation
+        display.stylus(inProximity: true, touching: touching, point: pt,
+                       pressure: pressure, distance: 0,
+                       tiltX: tilt.0, tiltY: tilt.1, rotation: rotation,
+                       btn1: false, btn2: pencilSqueezing)
+    }
+
+    private func finishPencilTouches(_ touches: Set<UITouch>) {
+        guard display.hasStylus else { return }
+        for touch in touches where touch.type == .pencil {
+            pencilTouching = false
+            pencilInProximity = false
+            let pt = guestPoint(touch.preciseLocation(in: view))
+            let tilt = tiltDegrees(altitude: touch.altitudeAngle, azimuth: touch.azimuthAngle(in: view))
+            let rotation: Int
+            if #available(iOS 17.5, *) {
+                rotation = normalizedRollTenths(touch.rollAngle)
+            } else {
+                rotation = 0
+            }
+            lastPencilPoint = pt
+            lastPencilTilt = tilt
+            lastPencilRotation = rotation
+            display.stylus(inProximity: false, touching: false, point: pt,
+                           pressure: 0, distance: 0,
+                           tiltX: tilt.0, tiltY: tilt.1, rotation: rotation,
+                           btn1: false, btn2: pencilSqueezing)
+        }
+    }
+
+    private func endPencilSession() {
+        guard display.hasStylus, pencilTouching || pencilInProximity || pencilSqueezing else { return }
+        pencilTouching = false
+        pencilInProximity = false
+        pencilSqueezing = false
+        display.stylus(inProximity: false, touching: false, point: lastPencilPoint,
+                       pressure: 0, distance: 0, tiltX: 0, tiltY: 0, rotation: 0,
+                       btn1: false, btn2: false)
+    }
+
+    @objc private func pencilHovered(_ recognizer: UIHoverGestureRecognizer) {
+        guard display.hasStylus else { return }
+        switch recognizer.state {
+        case .began, .changed:
+            pencilInProximity = true
+            guard !pencilTouching else { return }
+            let pt = guestPoint(recognizer.location(in: view))
+            let distance: Int
+            if #available(iOS 16.1, *) {
+                distance = max(0, min(1024, Int((recognizer.zOffset * 1024).rounded())))
+            } else {
+                distance = 0
+            }
+            let tilt: (Int, Int)
+            if #available(iOS 16.4, *) {
+                tilt = tiltDegrees(altitude: recognizer.altitudeAngle, azimuth: recognizer.azimuthAngle(in: view))
+            } else {
+                tilt = (0, 0)
+            }
+            let rotation: Int
+            if #available(iOS 17.5, *) {
+                rotation = normalizedRollTenths(recognizer.rollAngle)
+            } else {
+                rotation = 0
+            }
+            lastPencilPoint = pt
+            lastPencilTilt = tilt
+            lastPencilRotation = rotation
+            display.stylus(inProximity: true, touching: false, point: pt,
+                           pressure: 0, distance: distance,
+                           tiltX: tilt.0, tiltY: tilt.1, rotation: rotation,
+                           btn1: false, btn2: pencilSqueezing)
+        case .ended, .cancelled:
+            pencilInProximity = false
+            if !pencilTouching {
+                display.stylus(inProximity: false, touching: false, point: lastPencilPoint,
+                               pressure: 0, distance: 0, tiltX: 0, tiltY: 0, rotation: 0,
+                               btn1: false, btn2: false)
+            }
+        default:
+            break
+        }
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+        guard display.hasStylus else { return }
+        let pt = tap.hoverPose.map { guestPoint($0.location) } ?? lastPencilPoint
+        lastPencilPoint = pt
+        display.stylus(inProximity: true, touching: pencilTouching, point: pt,
+                       pressure: 0, distance: 0,
+                       tiltX: lastPencilTilt.x, tiltY: lastPencilTilt.y,
+                       rotation: lastPencilRotation, btn1: true, btn2: pencilSqueezing)
+        display.stylus(inProximity: pencilInProximity || pencilTouching, touching: pencilTouching, point: pt,
+                       pressure: 0, distance: 0,
+                       tiltX: lastPencilTilt.x, tiltY: lastPencilTilt.y,
+                       rotation: lastPencilRotation, btn1: false, btn2: pencilSqueezing)
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+        guard display.hasStylus else { return }
+        let pt = squeeze.hoverPose.map { guestPoint($0.location) } ?? lastPencilPoint
+        lastPencilPoint = pt
+        switch squeeze.phase {
+        case .began:
+            pencilSqueezing = true
+            display.stylus(inProximity: true, touching: pencilTouching, point: pt,
+                           pressure: 0, distance: 0,
+                           tiltX: lastPencilTilt.x, tiltY: lastPencilTilt.y,
+                           rotation: lastPencilRotation, btn1: false, btn2: true)
+        case .ended, .cancelled:
+            pencilSqueezing = false
+            display.stylus(inProximity: pencilInProximity || pencilTouching, touching: pencilTouching, point: pt,
+                           pressure: 0, distance: 0,
+                           tiltX: lastPencilTilt.x, tiltY: lastPencilTilt.y,
+                           rotation: lastPencilRotation, btn1: false, btn2: false)
+        default:
+            break
+        }
     }
 
     private func releasePointerButtons(_ touches: Set<UITouch>) {
