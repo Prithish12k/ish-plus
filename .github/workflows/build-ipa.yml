@@ -1,0 +1,103 @@
+name: Build iSH+ IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      rebuild_qemu:
+        description: "Rebuild QEMU (deps/qemu) instead of reusing prebuilt dylibs from latest release"
+        type: boolean
+        required: false
+        default: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 1
+
+      - name: Select Xcode (prefer Xcode 27+)
+        run: |
+          sw_vers
+          ls -d /Applications/Xcode*.app || true
+          XCODE_27="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$XCODE_27" ]; then
+            echo "Selecting $XCODE_27"
+            sudo xcode-select -s "$XCODE_27"
+          fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Setup Rust iOS target
+        run: |
+          rustup target add aarch64-apple-ios
+
+      - name: Fetch StikJIT
+        run: |
+          tools/fetch-stikjit.sh
+
+      - name: Download prebuilt Guest (and Frameworks) from latest official release
+        env:
+          REBUILD_QEMU: ${{ inputs.rebuild_qemu }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/official-ipa build-guest/kernel16k build-guest/kernel build-qemu/sysroot-ios-arm64/lib
+          IPA_URL="$(curl -fsSL https://api.github.com/repos/johnnydevelops/ish-plus/releases/latest | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(a["browser_download_url"] for a in d["assets"] if a["name"].endswith(".ipa")))')"
+          echo "Downloading $IPA_URL"
+          curl -fL --retry 3 -o /tmp/official-ipa/iSH+.ipa "$IPA_URL"
+          unzip -q /tmp/official-ipa/iSH+.ipa -d /tmp/official-ipa/extracted
+
+          APP="/tmp/official-ipa/extracted/Payload/iSH.app"
+          cp -a "$APP/Guest/vmlinuz" "$APP/Guest/initramfs" "$APP/Guest/modloop" build-guest/kernel16k/
+          cp -a "$APP/Guest/4k/vmlinuz" "$APP/Guest/4k/initramfs" "$APP/Guest/4k/modloop" build-guest/kernel/
+          cp -a "$APP/Guest/support.img" build-guest/support.img
+
+          if [ "$REBUILD_QEMU" != "true" ]; then
+            cp -a \
+              "$APP/Frameworks/libqemu-aarch64-softmmu.dylib" \
+              "$APP/Frameworks/libqemu-aarch64-softmmu-tci.dylib" \
+              "$APP/Frameworks/libEGL.dylib" \
+              "$APP/Frameworks/libGLESv2.dylib" \
+              "$APP/Frameworks/MoltenVK.framework" \
+              build-qemu/sysroot-ios-arm64/lib/
+          fi
+
+      - name: Install QEMU build dependencies
+        if: ${{ inputs.rebuild_qemu }}
+        run: |
+          brew install meson ninja pkg-config glib
+
+      - name: Cache QEMU dependencies & GPU sysroot
+        if: ${{ inputs.rebuild_qemu }}
+        uses: actions/cache@v4
+        with:
+          path: |
+            build-qemu/src
+            build-qemu/sysroot-ios-arm64
+          key: qemu-ios-v1-${{ hashFiles('tools/build-qemu-ios.sh', 'tools/qemu-ios-patches/*') }}
+
+      - name: Build QEMU for iOS
+        if: ${{ inputs.rebuild_qemu }}
+        run: |
+          set -euo pipefail
+          if [ -f build-qemu/sysroot-ios-arm64/lib/libvirglrenderer.a ]; then
+            tools/build-qemu-ios.sh qemu qemu-tci
+          else
+            tools/build-qemu-ios.sh
+          fi
+
+      - name: Build and package IPA
+        run: |
+          tools/package-ipa.sh build/iSH+.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: iSH+-ipa
+          path: build/iSH+.ipa
+          retention-days: 14
