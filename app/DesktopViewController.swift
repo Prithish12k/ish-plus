@@ -590,14 +590,9 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         wheel.allowedScrollTypesMask = .all
         wheel.allowedTouchTypes = []
         view.addGestureRecognizer(wheel)
-        // A mouse or trackpad pointer moves the guest's pointer directly
-        let pointerHover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
-        pointerHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
-        view.addGestureRecognizer(pointerHover)
-        // Apple Pencil hover (proximity, distance, tilt, barrel roll)
-        let pencilHover = UIHoverGestureRecognizer(target: self, action: #selector(pencilHovered(_:)))
-        pencilHover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        view.addGestureRecognizer(pencilHover)
+        // Mouse, trackpad, and Apple Pencil hover
+        let hover = UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:)))
+        view.addGestureRecognizer(hover)
         updateTouchMode()
     }
 
@@ -773,8 +768,19 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
     // MARK: Mouse and trackpad (iPad)
 
     @objc private func hovered(_ recognizer: UIHoverGestureRecognizer) {
+        if display.hasStylus && (isPencilHover(recognizer) || pencilHoverActive) {
+            pencilHovered(recognizer)
+            return
+        }
         guard recognizer.state == .began || recognizer.state == .changed else { return }
         pointerMoved(to: recognizer.location(in: view), began: recognizer.state == .began)
+    }
+
+    private func isPencilHover(_ recognizer: UIHoverGestureRecognizer) -> Bool {
+        if #available(iOS 16.1, *), recognizer.zOffset > 0 { return true }
+        if #available(iOS 16.4, *), recognizer.altitudeAngle < (.pi / 2) - 0.001 { return true }
+        if #available(iOS 17.5, *), recognizer.rollAngle != 0 { return true }
+        return false
     }
 
     /// The last place the iPad's pointer was, for relative moves.
@@ -894,6 +900,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
 
     private var pencilTouching = false
     private var pencilInProximity = false
+    private var pencilHoverActive = false
     private var pencilSqueezing = false
     private var lastPencilPoint = CGPoint.zero
     private var lastPencilTilt = (x: 0, y: 0)
@@ -940,7 +947,8 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         guard display.hasStylus else { return }
         for touch in touches where touch.type == .pencil {
             pencilTouching = false
-            pencilInProximity = false
+            let stayInProximity = pencilHoverActive
+            pencilInProximity = stayInProximity
             let pt = guestPoint(touch.preciseLocation(in: view))
             let tilt = tiltDegrees(altitude: touch.altitudeAngle, azimuth: touch.azimuthAngle(in: view))
             let rotation: Int
@@ -952,7 +960,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
             lastPencilPoint = pt
             lastPencilTilt = tilt
             lastPencilRotation = rotation
-            display.stylus(inProximity: false, touching: false, point: pt,
+            display.stylus(inProximity: stayInProximity, touching: false, point: pt,
                            pressure: 0, distance: 0,
                            tiltX: tilt.0, tiltY: tilt.1, rotation: rotation,
                            btn1: false, btn2: pencilSqueezing)
@@ -960,9 +968,10 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     private func endPencilSession() {
-        guard display.hasStylus, pencilTouching || pencilInProximity || pencilSqueezing else { return }
+        guard display.hasStylus, pencilTouching || pencilInProximity || pencilHoverActive || pencilSqueezing else { return }
         pencilTouching = false
         pencilInProximity = false
+        pencilHoverActive = false
         pencilSqueezing = false
         display.stylus(inProximity: false, touching: false, point: lastPencilPoint,
                        pressure: 0, distance: 0, tiltX: 0, tiltY: 0, rotation: 0,
@@ -973,6 +982,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         guard display.hasStylus else { return }
         switch recognizer.state {
         case .began, .changed:
+            pencilHoverActive = true
             pencilInProximity = true
             guard !pencilTouching else { return }
             let pt = guestPoint(recognizer.location(in: view))
@@ -1002,6 +1012,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
                            tiltX: tilt.0, tiltY: tilt.1, rotation: rotation,
                            btn1: false, btn2: pencilSqueezing)
         case .ended, .cancelled:
+            pencilHoverActive = false
             pencilInProximity = false
             if !pencilTouching {
                 display.stylus(inProximity: false, touching: false, point: lastPencilPoint,
