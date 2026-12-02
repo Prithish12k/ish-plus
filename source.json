@@ -19,6 +19,15 @@
       "screenshotURLs": [],
       "versions": [
         {
+          "version": "1.3.25",
+          "buildVersion": "25",
+          "date": "2026-12-02T09:04:50Z",
+          "localizedDescription": "Phase 2: Apple Pencil Pro (pressure, tilt, barrel roll, hover, squeeze, double-tap)",
+          "downloadURL": "https://github.com/Prithish12k/ish-plus/releases/download/v1.3.25/iSH-plus-1.3.25.ipa",
+          "size": 158014606,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.3.24",
           "buildVersion": "24",
           "date": "2026-12-02T08:39:32Z",
