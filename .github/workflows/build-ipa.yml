@@ -93,7 +93,7 @@ jobs:
 
       - name: Build and package IPA
         run: |
-          tools/package-ipa.sh build/iSH+.ipa
+          tools/package-ipa.sh "$PWD/build/iSH+.ipa"
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
