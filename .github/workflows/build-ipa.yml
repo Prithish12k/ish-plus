@@ -69,11 +69,11 @@ jobs:
           cp -a "$APP/Guest/vmlinuz" "$APP/Guest/initramfs" "$APP/Guest/modloop" build-guest/kernel16k/
           cp -a "$APP/Guest/4k/vmlinuz" "$APP/Guest/4k/initramfs" "$APP/Guest/4k/modloop" build-guest/kernel/
           cp -a "$APP/Guest/support.img" build-guest/support.img
+          cp -a "$APP/Frameworks/libqemu-aarch64-softmmu-tci.dylib" build-qemu/sysroot-ios-arm64/lib/
 
           if [ "$REBUILD_QEMU" != "true" ]; then
             cp -a \
               "$APP/Frameworks/libqemu-aarch64-softmmu.dylib" \
-              "$APP/Frameworks/libqemu-aarch64-softmmu-tci.dylib" \
               "$APP/Frameworks/libEGL.dylib" \
               "$APP/Frameworks/libGLESv2.dylib" \
               "$APP/Frameworks/MoltenVK.framework" \
@@ -110,9 +110,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f build-qemu/sysroot-ios-arm64/lib/libvirglrenderer.a ]; then
-            tools/build-qemu-ios.sh qemu qemu-tci
+            tools/build-qemu-ios.sh qemu
           else
-            tools/build-qemu-ios.sh
+            tools/build-qemu-ios.sh fetch deps gpu qemu
           fi
 
       - name: Bump build number for SideStore update
