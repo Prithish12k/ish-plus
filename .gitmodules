@@ -4,6 +4,6 @@
 	branch = ishplus
 [submodule "deps/qemu"]
 	path = deps/qemu
-	url = https://github.com/johnnydevelops/qemu-ishplus.git
-	branch = ishplus
+	url = https://github.com/Prithish12k/qemu-ishplus.git
+	branch = ishplus-ipad
 	shallow = true

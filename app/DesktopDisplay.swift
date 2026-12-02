@@ -26,6 +26,8 @@ final class DesktopDisplay {
     private typealias Key = @convention(c) (Int32, Int32) -> Void
     private typealias Motion = @convention(c) (Int32, Int32) -> Void
     private typealias SetRelative = @convention(c) (Int32) -> Void
+    private typealias Touch = @convention(c) (Int32, Int32, Int32, Int32) -> Void
+    private typealias TouchSync = @convention(c) () -> Void
     private typealias GPUFrameCallback = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutableRawPointer?, Int32, Int32) -> Void
     private typealias SetGPUFrames = @convention(c) (UnsafeMutableRawPointer?, GPUFrameCallback?) -> Void
 
@@ -43,6 +45,8 @@ final class DesktopDisplay {
     private var keyFunction: Key?
     private var motionFunction: Motion?
     private var setRelativeFunction: SetRelative?
+    private var touchFunction: Touch?
+    private var touchSyncFunction: TouchSync?
     private var setGPUFramesFunction: SetGPUFrames?
 
     /// QEMU's library is loaded (the VM ran) and has the bridge.
@@ -62,6 +66,8 @@ final class DesktopDisplay {
         keyFunction = symbol("ishplus_input_key", Key.self)
         motionFunction = symbol("ishplus_input_motion", Motion.self)
         setRelativeFunction = symbol("ishplus_input_set_relative", SetRelative.self)
+        touchFunction = symbol("ishplus_input_touch", Touch.self)
+        touchSyncFunction = symbol("ishplus_input_touch_sync", TouchSync.self)
         setGPUFramesFunction = symbol("ishplus_display_set_gpu_frames", SetGPUFrames.self)
     }
 
@@ -375,5 +381,19 @@ final class DesktopDisplay {
     /// A USB HID usage (as UIKey.keyCode).
     func key(_ usage: Int, down: Bool) {
         inputQueue.async { [keyFunction] in keyFunction?(Int32(usage), down ? 1 : 0) }
+    }
+
+    /// Whether QEMU exposes native multi-touch (`virtio-multitouch-pci`).
+    var hasMultiTouch: Bool { touchFunction != nil && touchSyncFunction != nil }
+
+    enum TouchPhase: Int32 { case begin = 0, update = 1, end = 2, cancel = 3 }
+
+    func touch(slot: Int, phase: TouchPhase, point: CGPoint) {
+        let x = Int32(point.x.rounded()), y = Int32(point.y.rounded())
+        inputQueue.async { [touchFunction] in touchFunction?(Int32(slot), phase.rawValue, x, y) }
+    }
+
+    func touchSync() {
+        inputQueue.async { [touchSyncFunction] in touchSyncFunction?() }
     }
 }

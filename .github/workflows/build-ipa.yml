@@ -8,11 +8,23 @@ on:
         type: boolean
         required: false
         default: false
+      publish_sidestore:
+        description: "Publish GitHub Release and update source.json for SideStore 1-tap update"
+        type: boolean
+        required: false
+        default: false
+      release_notes:
+        description: "Release notes shown in SideStore"
+        type: string
+        required: false
+        default: "Phase 1: Native Multi-Touch (virtio-multitouch)"
 
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 240
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -67,6 +79,17 @@ jobs:
               build-qemu/sysroot-ios-arm64/lib/
           fi
 
+      - name: Patch updated guest scripts into support.img
+        run: |
+          set -euo pipefail
+          command -v mksquashfs >/dev/null 2>&1 || brew install squashfs
+          rm -rf /tmp/support-root
+          unsquashfs -q -d /tmp/support-root build-guest/support.img
+          install -m 755 tools/guest/boot/desktop.sh /tmp/support-root/boot/desktop.sh
+          rm -f build-guest/support.img
+          mksquashfs /tmp/support-root build-guest/support.img -comp xz -noappend -quiet
+          rm -rf /tmp/support-root
+
       - name: Install QEMU build dependencies
         if: ${{ inputs.rebuild_qemu }}
         run: |
@@ -91,6 +114,30 @@ jobs:
             tools/build-qemu-ios.sh
           fi
 
+      - name: Bump build number for SideStore update
+        if: ${{ inputs.publish_sidestore }}
+        id: bump
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+
+          pbx_path = "iSH.xcodeproj/project.pbxproj"
+          pbx = open(pbx_path, encoding="utf-8").read()
+          pbx_nums = [int(m.group(1)) for m in re.finditer(r"CURRENT_PROJECT_VERSION = (\d+);", pbx)]
+
+          src_path = "source.json"
+          src = json.load(open(src_path, encoding="utf-8"))
+          src_nums = [int(v["buildVersion"]) for v in src["apps"][0]["versions"] if str(v.get("buildVersion", "")).isdigit()]
+
+          next_num = max(pbx_nums + src_nums + [22]) + 1
+          pbx_new = re.sub(r"CURRENT_PROJECT_VERSION = \d+;", f"CURRENT_PROJECT_VERSION = {next_num};", pbx)
+          open(pbx_path, "w", encoding="utf-8").write(pbx_new)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"build_num={next_num}\n")
+          print(f"Bumped CURRENT_PROJECT_VERSION to {next_num}")
+          PY
+
       - name: Build and package IPA
         run: |
           tools/package-ipa.sh "$PWD/build/iSH+.ipa"
@@ -101,3 +148,59 @@ jobs:
           name: iSH+-ipa
           path: build/iSH+.ipa
           retention-days: 14
+
+      - name: Publish GitHub Release and update source.json for SideStore
+        if: ${{ inputs.publish_sidestore }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_NUM: ${{ steps.bump.outputs.build_num }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          TAG="v1.3.0-b${BUILD_NUM}"
+          IPA_ASSET="build/iSH-plus-1.3.0-b${BUILD_NUM}.ipa"
+          cp build/iSH+.ipa "$IPA_ASSET"
+
+          gh release create "$TAG" "$IPA_ASSET" \
+            --repo "${{ github.repository }}" \
+            --title "iSH+ 1.3.0 (build ${BUILD_NUM})" \
+            --notes "$RELEASE_NOTES"
+
+          python3 - <<'PY'
+          import datetime, json, os
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          owner = repo.split("/")[0]
+          build_num = os.environ["BUILD_NUM"]
+          notes = os.environ["RELEASE_NOTES"]
+          tag = f"v1.3.0-b{build_num}"
+          ipa_path = f"build/iSH-plus-1.3.0-b{build_num}.ipa"
+          ipa_size = os.path.getsize(ipa_path)
+          raw = f"https://raw.githubusercontent.com/{repo}/main"
+
+          src = json.load(open("source.json", encoding="utf-8"))
+          src["name"] = f"iSH+ ({owner})"
+          src["identifier"] = f"com.{owner.lower()}.ish.source"
+          src["iconURL"] = f"{raw}/design/app-icon.png"
+          src["website"] = f"https://github.com/{repo}"
+
+          app = src["apps"][0]
+          app["iconURL"] = f"{raw}/design/app-icon.png"
+          app["versions"].insert(0, {
+              "version": "1.3.0",
+              "buildVersion": str(build_num),
+              "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "localizedDescription": notes,
+              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/iSH-plus-1.3.0-b{build_num}.ipa",
+              "size": ipa_size,
+              "minOSVersion": "18.0",
+          })
+          open("source.json", "w", encoding="utf-8").write(json.dumps(src, indent=2) + "\n")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add source.json iSH.xcodeproj/project.pbxproj
+          git commit -m "Publish SideStore build ${BUILD_NUM}"
+          git pull --rebase origin main
+          git push origin main

@@ -219,6 +219,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         ])
         setUpToolbar()
         setUpGestures()
+        view.isMultipleTouchEnabled = true
         view.addInteraction(UIPointerInteraction(delegate: self))
 
         hideKeyboard()
@@ -227,6 +228,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         takeFrames()
+        updateTouchMode()
     }
 
     private var laptopObserver: NSObjectProtocol?
@@ -276,6 +278,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelAllTouches()
         stopAutoCapture()
         setCaptured(false)
         // Unless laptop mode's screen took the frames over meanwhile
@@ -481,7 +484,8 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
     @objc private func toggleMode() {
         mode = mode == .trackpad ? .touch : .trackpad
         updateRelative()
-        showHint(mode == .touch ? "Touch mode: the pointer goes where you touch" : "Trackpad mode: drag to move the pointer")
+        updateTouchMode()
+        showHint(mode == .touch ? (useNativeTouch ? "Touch mode: native multi-touch" : "Touch mode: the pointer goes where you touch") : "Trackpad mode: drag to move the pointer")
     }
 
     @objc private func zoomToFit() {
@@ -538,6 +542,9 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
 
     private var pinch: UIPinchGestureRecognizer!
     private var scrollPan: UIPanGestureRecognizer!
+    private var touchGestures: [UIGestureRecognizer] = []
+    private var touchSlots: [UITouch: Int] = [:]
+    private var useNativeTouch: Bool { mode == .touch && display.hasMultiTouch }
     private var pointerMovedLocally = false
     private var dragging = false
     private var scrollRemainder = CGPoint.zero
@@ -548,6 +555,7 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         func add(_ recognizer: UIGestureRecognizer) {
             recognizer.allowedTouchTypes = direct
             recognizer.delegate = self
+            touchGestures.append(recognizer)
             view.addGestureRecognizer(recognizer)
         }
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -580,6 +588,30 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         view.addGestureRecognizer(wheel)
         // A mouse or trackpad pointer moves the guest's pointer directly
         view.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered(_:))))
+        updateTouchMode()
+    }
+
+    private func updateTouchMode() {
+        let enabled = !useNativeTouch
+        for recognizer in touchGestures { recognizer.isEnabled = enabled }
+        if !useNativeTouch { cancelAllTouches() }
+    }
+
+    private func allocateTouchSlot(for touch: UITouch) -> Int? {
+        if let existing = touchSlots[touch] { return existing }
+        let used = Set(touchSlots.values)
+        guard let slot = (0..<10).first(where: { !used.contains($0) }) else { return nil }
+        touchSlots[touch] = slot
+        return slot
+    }
+
+    private func cancelAllTouches() {
+        guard !touchSlots.isEmpty else { return }
+        for (touch, slot) in touchSlots {
+            display.touch(slot: slot, phase: .cancel, point: guestPoint(touch.location(in: view)))
+        }
+        touchSlots.removeAll()
+        display.touchSync()
     }
 
     func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -776,6 +808,17 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
             pointerButtons[touch] = button
             display.button(button, down: true)
         }
+        if useNativeTouch {
+            var sent = false
+            for touch in touches where touch.type == .direct {
+                if touch.view is UIControl || touch.view?.isDescendant(of: toolbar) == true || touch.view === showToolbarButton { continue }
+                if let slot = allocateTouchSlot(for: touch) {
+                    display.touch(slot: slot, phase: .begin, point: guestPoint(touch.location(in: view)))
+                    sent = true
+                }
+            }
+            if sent { display.touchSync() }
+        }
         super.touchesBegan(touches, with: event)
     }
 
@@ -783,17 +826,40 @@ final class DesktopViewController: UIViewController, UIGestureRecognizerDelegate
         for touch in touches where touch.type == .indirectPointer && !captured {
             pointerMoved(to: touch.location(in: view), began: false)
         }
+        if useNativeTouch {
+            var sent = false
+            for touch in touches {
+                if let slot = touchSlots[touch] {
+                    display.touch(slot: slot, phase: .update, point: guestPoint(touch.location(in: view)))
+                    sent = true
+                }
+            }
+            if sent { display.touchSync() }
+        }
         super.touchesMoved(touches, with: event)
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         releasePointerButtons(touches)
+        finishDirectTouches(touches, phase: .end)
         super.touchesEnded(touches, with: event)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         releasePointerButtons(touches)
+        finishDirectTouches(touches, phase: .cancel)
         super.touchesCancelled(touches, with: event)
+    }
+
+    private func finishDirectTouches(_ touches: Set<UITouch>, phase: DesktopDisplay.TouchPhase) {
+        var sent = false
+        for touch in touches {
+            if let slot = touchSlots.removeValue(forKey: touch) {
+                display.touch(slot: slot, phase: phase, point: guestPoint(touch.location(in: view)))
+                sent = true
+            }
+        }
+        if sent { display.touchSync() }
     }
 
     private func releasePointerButtons(_ touches: Set<UITouch>) {
